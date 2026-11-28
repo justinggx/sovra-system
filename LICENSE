@@ -1,0 +1,26 @@
+SOVRA系统 · 版权与非商用署名使用许可
+Copyright (c) 2026 棠栀 Talia (https://github.com/justinggx/sovra-system)
+
+本扩展（SOVRA系统）由原作者「棠栀 Talia」原创设计与开发，现面向 SillyTavern 社区免费公开。使用、复制、修改或传播本项目的全部或部分代码、样式与资源文件，即视为同意遵守以下条款：
+
+1. 个人免费使用
+   允许任何个人在非商业前提下免费下载、安装、学习与游玩本扩展。
+
+2. 严禁商用与倒卖（Non-Commercial）
+   严禁将本项目（含原版、修改版或衍生整合包）用于任何直接或间接的商业用途，包括但不限于：
+   - 倒卖、转售、闲鱼/淘宝/微店/爱发电等任何平台的收费分发或付费打包；
+   - 收费代装、收费群门槛、付费网盘链接或作为任何商业/付费产品的附赠物；
+   - 未经原作者书面许可的任何商业化运营或盈利行为。
+
+3. 二次修改与分享须保留署名（Attribution Required）
+   允许在严格遵守「免费、非商用」前提下对本项目进行二次修改、适配或公开分享，但必须同时满足：
+   - 在显眼位置清晰保留原作者「棠栀 Talia」的署名及原始项目仓库链接（https://github.com/justinggx/sovra-system）；
+   - 在代码文件、清单文件（manifest.json）及说明文档中不得抹去原作者信息或冒充原创；
+   - 衍生修改版本同样不得用于商用或倒卖，并应沿用本许可条款。
+
+4. 免责声明
+   本软件按“现状”提供，不附带任何明示或暗示的担保。因使用本软件产生的任何直接或间接损失，原作者不承担法律责任。
+
+---
+Summary (English):
+Free for personal, non-commercial use only. Commercial use, resale, paid bundling, or paid installation is strictly prohibited. Derivative modifications and redistributions are permitted only on a free, non-commercial basis and MUST retain clear attribution to the original author "棠栀 Talia" and link back to https://github.com/justinggx/sovra-system.
