@@ -1,7 +1,7 @@
 /**
  * SOVRA系统 · SillyTavern 原生第三方扩展主入口
  * Author: 棠栀 Talia
- * Version: 2.9.1
+ * Version: 2.9.2
  */
 
 import { getContext, extension_settings, saveMetadataDebounced } from '../../../extensions.js';
@@ -47,7 +47,7 @@ import {
   startRebate as coreStartRebate,
   summarizeFloorDeltas,
   validateState,
-} from './src/core.js?v=2.9.1';
+} from './src/core.js?v=2.9.2';
 import {
   MODES,
   buildDisabledPrompt,
@@ -55,7 +55,7 @@ import {
   getFieldLabel,
   getMode,
   getSkillById,
-} from './src/modes.js?v=2.9.1';
+} from './src/modes.js?v=2.9.2';
 import {
   LEGACY_SETTINGS_KEY,
   SETTINGS_KEY,
@@ -64,9 +64,9 @@ import {
   importUserConfig,
   normalizeSettings,
   recommendDanmakuClusters,
-} from './src/presets.js?v=2.9.1';
-import { THEMES } from './src/themes.js?v=2.9.1';
-import { createPrismPanel } from './src/panel.js?v=2.9.1';
+} from './src/presets.js?v=2.9.2';
+import { THEMES } from './src/themes.js?v=2.9.2';
+import { createPrismPanel } from './src/panel.js?v=2.9.2';
 
 const PROMPT_KEY = 'sovra_runtime_v2';
 const LEGACY_PROMPT_KEY = 'prism_universal_runtime_v2';
@@ -88,6 +88,7 @@ let paintDeadline = 0;
 let measureRaf = null;
 let lastSettledStamp = '';
 let stageObserver = null;
+let stageObserverRoot = null;
 let chatObserver = null;
 let chatObserverTarget = null;
 let chatLease = null;
@@ -552,15 +553,22 @@ function getHiddenSelector() {
 }
 
 function ensureStageObserver() {
-  if (stageObserver || typeof IntersectionObserver !== 'function') return stageObserver;
+  if (typeof IntersectionObserver !== 'function') return null;
+  const root = document.getElementById('chat') || null;
+  if (stageObserver && stageObserverRoot === root) return stageObserver;
+  stageObserver?.disconnect();
+  stageObserverRoot = root;
   stageObserver = new IntersectionObserver(
     entries => {
       for (const entry of entries) {
         entry.target.classList.toggle('is-offscreen', !entry.isIntersecting);
       }
     },
-    { rootMargin: '80px 0px' }
+    { root, rootMargin: '24px 0px' }
   );
+  for (const st of stageNodes) {
+    if (st.isConnected) stageObserver.observe(st);
+  }
   return stageObserver;
 }
 
@@ -877,22 +885,28 @@ function isOnlyHiddenBlockContent(el) {
 }
 
 function hideEmptyDanmakuBlocks(element) {
+  const tags = [...element.querySelectorAll('.prism-u-hidden-tag')];
+  const nextHidden = new Set();
+  const collectIfHidden = block => {
+    if (!block || block === element || !element.contains(block)) return;
+    if (isOnlyHiddenBlockContent(block)) nextHidden.add(block);
+  };
+  for (const tag of tags) collectIfHidden(tag.closest('p'));
+  for (const tag of tags) collectIfHidden(tag.closest('li'));
+  for (const tag of tags) collectIfHidden(tag.closest('ul,ol'));
+
+  // 差量更新，仅对真正变化的块切换 class，避免重复移除又添加 display:none 触发无谓回流
   element.querySelectorAll('.prism-u-empty-dm-p').forEach(el => {
+    if (el.tagName === 'BR' || nextHidden.has(el)) return;
     el.classList.remove('prism-u-empty-dm-p');
     hiddenParas.delete(el);
   });
-  const tags = [...element.querySelectorAll('.prism-u-hidden-tag')];
-  if (!tags.length) return;
-  const markIfHidden = block => {
-    if (!block || block === element || !element.contains(block)) return;
-    if (isOnlyHiddenBlockContent(block)) {
+  for (const block of nextHidden) {
+    if (!block.classList.contains('prism-u-empty-dm-p')) {
       block.classList.add('prism-u-empty-dm-p');
-      hiddenParas.add(block);
     }
-  };
-  for (const tag of tags) markIfHidden(tag.closest('p'));
-  for (const tag of tags) markIfHidden(tag.closest('li'));
-  for (const tag of tags) markIfHidden(tag.closest('ul,ol'));
+    hiddenParas.add(block);
+  }
 }
 
 function hideOrphanHiddenTagBreaks(element) {
@@ -1375,14 +1389,27 @@ function schedulePaint(delayMs = 140, maxWaitMs = 900) {
   }, wait);
 }
 
+const SOVRA_NODE_SEL = '.prism-u-inline,.prism-u-dm,.prism-u-dm-stage,.prism-u-ledger-footer,.prism-u-hidden-tag';
 const IGNORED_MUTATION_SEL =
-  '.prism-u-inline,.prism-u-dm,.prism-u-dm-stage,.prism-u-ledger-footer,.prism-u-hidden-tag,.mes_buttons,.mes_timer,.mes_reasoning,.st-chatu8-image-button,.image-tag-button,button,iframe,svg,style,script,audio,video,canvas';
+  '.prism-u-inline,.prism-u-dm,.prism-u-dm-stage,.prism-u-ledger-footer,.prism-u-hidden-tag,.mes_buttons,.mes_timer,.mes_reasoning,[class*="st-chatu8"],.image-tag-button,.rp-phone-echo-block,button,iframe,svg,img,picture,figure,style,script,audio,video,canvas';
+const RAW_TAG_HINT_RE = /[\[\【](?:SOVRA|PRISM)(?:_DM|_TASK|_CONTRACT|_REBATE)?\s*[:：]/i;
 
-function isPrismManagedNode(node) {
-  return (
-    node?.nodeType === 1 &&
-    Boolean(node.matches?.(IGNORED_MUTATION_SEL))
-  );
+function isIgnoredMutationNode(node) {
+  return node?.nodeType === 1 && Boolean(node.matches?.(IGNORED_MUTATION_SEL));
+}
+
+function nodeContainsRawTag(node) {
+  if (!node) return false;
+  if (node.nodeType === 3) return RAW_TAG_HINT_RE.test(node.nodeValue || '');
+  if (node.nodeType === 1) {
+    if (node.matches?.(IGNORED_MUTATION_SEL)) return false;
+    return RAW_TAG_HINT_RE.test(node.textContent || '');
+  }
+  return false;
+}
+
+function nodeHasSovraManaged(node) {
+  return node?.nodeType === 1 && Boolean(node.matches?.(SOVRA_NODE_SEL) || node.querySelector?.(SOVRA_NODE_SEL));
 }
 
 function connectObserver() {
@@ -1399,11 +1426,24 @@ function connectObserver() {
       if (elTarget?.closest?.(IGNORED_MUTATION_SEL)) continue;
       if (m.type === 'childList') {
         const changed = [...m.addedNodes, ...m.removedNodes];
-        if (changed.length && changed.every(isPrismManagedNode)) continue;
+        if (changed.length && changed.every(isIgnoredMutationNode)) continue;
       }
-      relevant = true;
       const mesText = elTarget?.closest?.('.mes_text');
-      if (mesText) dirtyElements.add(mesText);
+      if (mesText) {
+        // 对已完成首次渲染的消息，仅当新增原始 SOVRA/PRISM 标记或自身渲染节点被覆盖移除时才标脏，彻底隔绝第三方插件（如插图/状态栏）的无效重绘
+        if (mesText.dataset.prismSig) {
+          const hit =
+            m.type === 'characterData'
+              ? RAW_TAG_HINT_RE.test(m.target.nodeValue || '')
+              : [...m.addedNodes].some(nodeContainsRawTag) || [...m.removedNodes].some(nodeHasSovraManaged);
+          if (!hit) continue;
+        }
+        dirtyElements.add(mesText);
+        relevant = true;
+      } else if (m.type === 'childList' && [...m.addedNodes].some(n => n.nodeType === 1 && (n.matches?.('.mes') || n.querySelector?.('.mes')))) {
+        // #chat 新增消息楼层（切换聊天 / 加载更多历史消息）
+        relevant = true;
+      }
     }
     // 外部 DOM 变更采用防抖 + 最大等待上限，既避免第三方流式插件频繁闪烁，也绝不被高频按钮/动效饿死
     if (relevant) schedulePaint(420, 900);
@@ -1501,13 +1541,19 @@ function mountHostEntryPoints() {
       fabEl?.classList.remove('is-tucked', 'tuck-left');
     });
 
-    // 滚动聊天时悬浮球自动轻巧缩边避让弹幕与正文，停滚 1.4 秒后平滑复原
+    // 滚动聊天时悬浮球自动轻巧缩边避让弹幕与正文，停滚 1.4 秒后平滑复原（节流防滚动期布局回流）
+    let lastScrollTick = 0;
     const onScrollTuck = () => {
       if (!fabEl || fabEl.hidden || drag || panel?.isOpen() || !isExtensionEnabled()) return;
-      const rect = fabEl.getBoundingClientRect();
-      const onLeftHalf = rect.left + rect.width / 2 < window.innerWidth / 2;
-      fabEl.classList.toggle('tuck-left', onLeftHalf);
-      fabEl.classList.add('is-tucked');
+      const now = Date.now();
+      if (now - lastScrollTick < 140) return;
+      lastScrollTick = now;
+      if (!fabEl.classList.contains('is-tucked')) {
+        const rect = fabEl.getBoundingClientRect();
+        const onLeftHalf = rect.left + rect.width / 2 < window.innerWidth / 2;
+        fabEl.classList.toggle('tuck-left', onLeftHalf);
+        fabEl.classList.add('is-tucked');
+      }
       clearTimeout(fabScrollTimer);
       fabScrollTimer = setTimeout(() => {
         fabScrollTimer = null;
@@ -1539,7 +1585,7 @@ function mountHostEntryPoints() {
     settingsEl.innerHTML = `
       <div class="inline-drawer">
         <div class="inline-drawer-toggle inline-drawer-header">
-          <b>SOVRA系统 · v2.9.1</b>
+          <b>SOVRA系统 · v2.9.2</b>
           <div class="inline-drawer-icon fa-solid fa-circle-chevron-down down"></div>
         </div>
         <div class="inline-drawer-content">
@@ -1927,6 +1973,7 @@ function destroy() {
   }
   stageObserver?.disconnect();
   stageObserver = null;
+  stageObserverRoot = null;
   lastSettledStamp = '';
   clearPrompt();
   for (const [evt, fn] of eventBindings) {

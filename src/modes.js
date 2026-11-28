@@ -9,7 +9,7 @@ import {
   getActivePersona,
   getDanmakuStyle,
   recommendDanmakuClusters,
-} from './presets.js?v=2.9.1';
+} from './presets.js?v=2.9.2';
 
 export const FIELD_NAMES = {
   // 实话系统

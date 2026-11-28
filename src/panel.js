@@ -21,7 +21,7 @@ import {
   getRebateTier,
   getSkillById,
   getSkillCost,
-} from './modes.js?v=2.9.1';
+} from './modes.js?v=2.9.2';
 import {
   DEFAULT_FONT_SIZE,
   MAX_FONT_SIZE,
@@ -30,8 +30,8 @@ import {
   effectiveCost,
   exportUserConfig,
   getAllPersonas,
-} from './presets.js?v=2.9.1';
-import { THEME_LIST, buildPanelCSS, getTheme } from './themes.js?v=2.9.1';
+} from './presets.js?v=2.9.2';
+import { THEME_LIST, buildPanelCSS, getTheme } from './themes.js?v=2.9.2';
 
 const esc = s =>
   String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
