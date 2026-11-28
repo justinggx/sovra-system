@@ -1,7 +1,7 @@
 /**
  * SOVRA系统 · SillyTavern 原生第三方扩展主入口
  * Author: 棠栀 Talia
- * Version: 2.9.2
+ * Version: 2.9.3
  */
 
 import { getContext, extension_settings, saveMetadataDebounced } from '../../../extensions.js';
@@ -47,7 +47,7 @@ import {
   startRebate as coreStartRebate,
   summarizeFloorDeltas,
   validateState,
-} from './src/core.js?v=2.9.2';
+} from './src/core.js?v=2.9.3';
 import {
   MODES,
   buildDisabledPrompt,
@@ -55,7 +55,7 @@ import {
   getFieldLabel,
   getMode,
   getSkillById,
-} from './src/modes.js?v=2.9.2';
+} from './src/modes.js?v=2.9.3';
 import {
   LEGACY_SETTINGS_KEY,
   SETTINGS_KEY,
@@ -64,9 +64,9 @@ import {
   importUserConfig,
   normalizeSettings,
   recommendDanmakuClusters,
-} from './src/presets.js?v=2.9.2';
-import { THEMES } from './src/themes.js?v=2.9.2';
-import { createPrismPanel } from './src/panel.js?v=2.9.2';
+} from './src/presets.js?v=2.9.3';
+import { THEMES } from './src/themes.js?v=2.9.3';
+import { createPrismPanel } from './src/panel.js?v=2.9.3';
 
 const PROMPT_KEY = 'sovra_runtime_v2';
 const LEGACY_PROMPT_KEY = 'prism_universal_runtime_v2';
@@ -86,6 +86,8 @@ let promptRevision = 0;
 let paintTimer = null;
 let paintDeadline = 0;
 let measureRaf = null;
+let stageResizeTimer = null;
+let stageResizeCleanup = null;
 let lastSettledStamp = '';
 let stageObserver = null;
 let stageObserverRoot = null;
@@ -586,18 +588,20 @@ function flushPendingStageMeasurements() {
   }
   pendingMeasureStages.clear();
 
-  // Phase 2: 批量只写 CSS 变量并统一启动平滑滚动
+  // Phase 2: 批量只写 CSS 变量并统一启动平滑滚动（起点精准设为弹幕视口右边缘 stageW，确保从最右侧一点点滚入）
   const phaseRatios = [0.06, 0.36, 0.66];
   for (const { stage, stageW, tracks, trackWidths } of jobs) {
     if (stageW && trackWidths) {
       const compact = stageW < 440;
       const speeds = compact ? [54, 48, 60] : [68, 60, 76];
+      const fromPx = `${Math.ceil(stageW)}px`;
+      stage.querySelector('.prism-u-dm-viewport')?.style.setProperty('--dm-stage-w', fromPx);
       tracks.forEach((tr, idx) => {
         const dist = stageW + trackWidths[idx];
         const speed = speeds[idx % speeds.length];
         const dur = Math.max(5.5, dist / speed);
         const delay = -(dur * phaseRatios[idx % phaseRatios.length]);
-        tr.style.setProperty('--dm-stage-w', `${Math.round(stageW)}px`);
+        tr.style.setProperty('--dm-stage-w', fromPx);
         tr.style.setProperty('--dm-dur', `${dur.toFixed(2)}s`);
         tr.style.setProperty('--dm-delay', `${delay.toFixed(2)}s`);
       });
@@ -698,9 +702,12 @@ function mountDanmakuStage(anchorEl, dmTexts, themeAttr, toneAttr, sig) {
   ctrls.append(pauseBtn, listBtn);
   head.append(title, ctrls);
 
+  const initW = Math.max(320, Math.ceil(anchorEl?.parentElement?.clientWidth || 720));
+  const initFromPx = `${initW}px`;
   const viewport = document.createElement('div');
   viewport.className = 'prism-u-dm-viewport';
   viewport.dataset.lanes = String(laneCount);
+  viewport.style.setProperty('--dm-stage-w', initFromPx);
 
   lanes.forEach((items, laneIdx) => {
     const lane = document.createElement('div');
@@ -708,8 +715,8 @@ function mountDanmakuStage(anchorEl, dmTexts, themeAttr, toneAttr, sig) {
     const track = document.createElement('div');
     track.className = 'prism-u-dm-track';
     const estW = items.reduce((s, it) => s + it.text.length * 14 + 68, 0);
-    const estDur = Math.max(6, (520 + estW) / [68, 60, 76][laneIdx % 3]);
-    track.style.setProperty('--dm-stage-w', '520px');
+    const estDur = Math.max(6, (initW + estW) / [68, 60, 76][laneIdx % 3]);
+    track.style.setProperty('--dm-stage-w', initFromPx);
     track.style.setProperty('--dm-dur', `${estDur.toFixed(2)}s`);
     track.style.setProperty('--dm-delay', `${(-(estDur * [0.06, 0.36, 0.66][laneIdx % 3])).toFixed(2)}s`);
 
@@ -1585,7 +1592,7 @@ function mountHostEntryPoints() {
     settingsEl.innerHTML = `
       <div class="inline-drawer">
         <div class="inline-drawer-toggle inline-drawer-header">
-          <b>SOVRA系统 · v2.9.2</b>
+          <b>SOVRA系统 · v2.9.3</b>
           <div class="inline-drawer-icon fa-solid fa-circle-chevron-down down"></div>
         </div>
         <div class="inline-drawer-content">
@@ -1951,6 +1958,21 @@ function boot() {
     loadChat();
   });
 
+  const onWindowResize = () => {
+    clearTimeout(stageResizeTimer);
+    stageResizeTimer = setTimeout(() => {
+      stageResizeTimer = null;
+      if (disposed) return;
+      for (const stage of stageNodes) {
+        if (!stage.isConnected) continue;
+        const viewport = stage.querySelector('.prism-u-dm-viewport');
+        if (viewport && !viewport.hidden) queueStageMeasure(stage, viewport);
+      }
+    }, 220);
+  };
+  window.addEventListener('resize', onWindowResize, { passive: true });
+  stageResizeCleanup = () => window.removeEventListener('resize', onWindowResize);
+
   window[SESSION_KEY] = { destroy, open: () => panel?.openPanel() };
   loadChat();
 }
@@ -1963,6 +1985,10 @@ function destroy() {
   clearTimeout(paintTimer);
   paintTimer = null;
   paintDeadline = 0;
+  clearTimeout(stageResizeTimer);
+  stageResizeTimer = null;
+  stageResizeCleanup?.();
+  stageResizeCleanup = null;
   clearTimeout(fabScrollTimer);
   fabScrollTimer = null;
   fabScrollCleanup?.();

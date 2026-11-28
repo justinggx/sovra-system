@@ -454,12 +454,8 @@
 
 /* ================== 弹幕：满 3 条开启原生彩色飘屏窗 ================== */
 @keyframes prism-u-dm-fly {
-  0% { transform: translate3d(var(--dm-from), 0, 0); }
+  0% { transform: translate3d(var(--dm-stage-w, 100%), 0, 0); }
   100% { transform: translate3d(-100%, 0, 0); }
-}
-@keyframes prism-u-dm-pulse {
-  0%, 100% { opacity: 0.55; transform: scale(0.92); }
-  50% { opacity: 1; transform: scale(1.1); }
 }
 
 .prism-u-dm-stage {
@@ -524,7 +520,6 @@
 .prism-u-dm-btn[hidden] { display: none !important; }
 
 .prism-u-dm-viewport {
-  --dm-from: var(--dm-stage-w, 520px);
   position: relative;
   width: 100%;
   overflow: hidden;
