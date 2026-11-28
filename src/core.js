@@ -11,7 +11,7 @@ import {
   getActiveTaskPool,
   getAllKnownTasks,
   recommendDanmakuClusters,
-} from './presets.js?v=2.9.0';
+} from './presets.js?v=2.9.1';
 import {
   BLINDBOX_BUFFS,
   BLINDBOX_DRAWS,
@@ -27,7 +27,7 @@ import {
   getMode,
   getRebateTier,
   getSkillById,
-} from './modes.js?v=2.9.0';
+} from './modes.js?v=2.9.1';
 
 export { countPureProseWords, recommendDanmakuClusters };
 

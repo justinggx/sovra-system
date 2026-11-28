@@ -1,7 +1,7 @@
 /**
  * SOVRA系统 · SillyTavern 原生第三方扩展主入口
  * Author: 棠栀 Talia
- * Version: 2.9.0
+ * Version: 2.9.1
  */
 
 import { getContext, extension_settings, saveMetadataDebounced } from '../../../extensions.js';
@@ -47,7 +47,7 @@ import {
   startRebate as coreStartRebate,
   summarizeFloorDeltas,
   validateState,
-} from './src/core.js?v=2.9.0';
+} from './src/core.js?v=2.9.1';
 import {
   MODES,
   buildDisabledPrompt,
@@ -55,7 +55,7 @@ import {
   getFieldLabel,
   getMode,
   getSkillById,
-} from './src/modes.js?v=2.9.0';
+} from './src/modes.js?v=2.9.1';
 import {
   LEGACY_SETTINGS_KEY,
   SETTINGS_KEY,
@@ -64,9 +64,9 @@ import {
   importUserConfig,
   normalizeSettings,
   recommendDanmakuClusters,
-} from './src/presets.js?v=2.9.0';
-import { THEMES } from './src/themes.js?v=2.9.0';
-import { createPrismPanel } from './src/panel.js?v=2.9.0';
+} from './src/presets.js?v=2.9.1';
+import { THEMES } from './src/themes.js?v=2.9.1';
+import { createPrismPanel } from './src/panel.js?v=2.9.1';
 
 const PROMPT_KEY = 'sovra_runtime_v2';
 const LEGACY_PROMPT_KEY = 'prism_universal_runtime_v2';
@@ -78,11 +78,13 @@ let state = null;
 let attempt = null;
 let generating = false;
 let streamLocked = false;
+let streamLockedAt = 0;
 let stopped = false;
 let pendingEnd = null;
 let interruptedRewrite = null;
 let promptRevision = 0;
 let paintTimer = null;
+let paintDeadline = 0;
 let measureRaf = null;
 let lastSettledStamp = '';
 let stageObserver = null;
@@ -129,6 +131,7 @@ function updateSettings(patch, silentSave = false) {
     // 关闭总开关：先取消待执行的重绘定时器，再静默撤回注入、关闭面板并还原正文内联样式，不删任何存档
     clearTimeout(paintTimer);
     paintTimer = null;
+    paintDeadline = 0;
     clearTimeout(fabScrollTimer);
     fabScrollTimer = null;
     fabEl?.classList.remove('is-tucked', 'tuck-left');
@@ -339,6 +342,7 @@ function loadChat() {
 
 function syncLedger() {
   if (!active() || generating) return;
+  if (streamLocked && !isHostActivelyStreaming()) streamLocked = false;
   const settings = getSettings();
   const msgs = readMessages();
   if (reconcile(state, msgs, settings)) {
@@ -352,7 +356,7 @@ function syncLedger() {
   }
   syncHostDecorations();
   panel?.render();
-  schedulePaint();
+  schedulePaint(120, 260);
 }
 
 async function beginGeneration(type, options, dryRun) {
@@ -361,8 +365,10 @@ async function beginGeneration(type, options, dryRun) {
   if (!isQuiet) {
     // 一旦进入生成/流式输出，立刻锁住正文渲染，避免边流式边重绘闪烁
     streamLocked = true;
+    streamLockedAt = Date.now();
     clearTimeout(paintTimer);
     paintTimer = null;
+    paintDeadline = 0;
   }
   if (pendingEnd) await commitEnd(pendingEnd);
   if (currentChat !== chatKey()) loadChat();
@@ -1238,14 +1244,27 @@ function paintMessage(element, message, receipts, settings, themeAttr, toneAttr,
   hideOrphanHiddenTagBreaks(element);
 }
 
-function isHostBusyGenerating() {
-  if (generating || streamLocked) return true;
+function isHostActivelyStreaming() {
   const c = ctx();
   const sp = c.streamingProcessor;
   if (sp && !sp.isFinished && !sp.isStopped) return true;
   const stopBtn = document.getElementById('mes_stop');
   if (stopBtn && stopBtn.offsetParent !== null && window.getComputedStyle(stopBtn).display !== 'none') {
     return true;
+  }
+  return false;
+}
+
+function isHostBusyGenerating() {
+  if (generating) return true;
+  if (isHostActivelyStreaming()) return true;
+  if (streamLocked) {
+    // 若第三方扩展（如模拟上下文统计）触发了 GENERATION_STARTED 但屏蔽了结束事件，超时后自动自愈解锁
+    if (Date.now() - streamLockedAt > 4000) {
+      streamLocked = false;
+    } else {
+      return true;
+    }
   }
   return false;
 }
@@ -1278,36 +1297,40 @@ function runPaintNow() {
     const latestAssistantEl = mesTexts.at(-1);
 
     for (const el of mesTexts) {
-      const id = Number(el.closest('.mes')?.getAttribute('mesid'));
-      const msg = history[id];
-      const isLatest = el === latestAssistantEl;
-      const allowDanmaku = isLatest;
-      const floorReceipts = byFloor.get(id);
-      // 积分变动提示条与弹幕一样：仅渲染最新一楼，所有历史楼层不渲染，最大程度减轻设备负担
-      const rawDelta = isLatest ? floorDeltas.get(id) || null : null;
-      const showFooter = Boolean(isLatest && rawDelta && (id > 0 || rawDelta.items.length > 0));
-      const deltaInfo = showFooter ? rawDelta : null;
-      const footerSig = deltaInfo
-        ? `${deltaInfo.balance}|${deltaInfo.items.map(it => `${it.delta}:${it.label}`).join(';')}`
-        : 'none';
-      const receiptsSig = floorReceipts ? floorReceipts.map(r => `${r.offset}:${r.end}`).join(',') : '';
-      const msgSig = `${allowDanmaku ? '1' : '0'}|${themeAttr}|${toneAttr}|${receiptsSig}|${footerSig}|${msg?.swipe ?? ''}|${msg?.text?.length ?? 0}`;
+      try {
+        const id = Number(el.closest('.mes')?.getAttribute('mesid'));
+        const msg = history[id];
+        const isLatest = el === latestAssistantEl;
+        const allowDanmaku = isLatest;
+        const floorReceipts = byFloor.get(id);
+        // 积分变动提示条与弹幕一样：仅渲染最新一楼，所有历史楼层不渲染，最大程度减轻设备负担
+        const rawDelta = isLatest ? floorDeltas.get(id) || null : null;
+        const showFooter = Boolean(isLatest && rawDelta && (id > 0 || rawDelta.items.length > 0));
+        const deltaInfo = showFooter ? rawDelta : null;
+        const footerSig = deltaInfo
+          ? `${deltaInfo.balance}|${deltaInfo.items.map(it => `${it.delta}:${it.label}`).join(';')}`
+          : 'none';
+        const receiptsSig = floorReceipts ? floorReceipts.map(r => `${r.offset}:${r.end}`).join(',') : '';
+        const msgSig = `${allowDanmaku ? '1' : '0'}|${themeAttr}|${toneAttr}|${receiptsSig}|${footerSig}|${msg?.swipe ?? ''}|${msg?.text?.length ?? 0}`;
 
-      // 增量跳过：未变动的历史楼层直接 O(1) 放行，老旧设备长对话零卡顿
-      const isDirty = dirtyElements.has(el);
-      if (!isDirty && el.dataset.prismSig === msgSig) continue;
-      dirtyElements.delete(el);
+        // 增量跳过：未变动的历史楼层直接 O(1) 放行，老旧设备长对话零卡顿
+        const isDirty = dirtyElements.has(el);
+        if (!isDirty && el.dataset.prismSig === msgSig) continue;
+        dirtyElements.delete(el);
 
-      // 无 SOVRA / 旧版 PRISM 标记且无遗留节点的普通消息跳过 TreeWalker 与正则扫描，仅同步最新一楼的积分变动条
-      if (msg && !/sovra|prism/i.test(msg.text) && !el.querySelector('.prism-u-inline,.prism-u-dm,.prism-u-dm-stage,.prism-u-hidden-tag')) {
+        // 无 SOVRA / 旧版 PRISM 标记且无遗留节点的普通消息跳过 TreeWalker 与正则扫描，仅同步最新一楼的积分变动条
+        if (msg && !/sovra|prism/i.test(msg.text) && !el.querySelector('.prism-u-inline,.prism-u-dm,.prism-u-dm-stage,.prism-u-hidden-tag')) {
+          upsertLedgerFooter(el, deltaInfo, themeAttr, toneAttr, footerSig);
+          el.dataset.prismSig = msgSig;
+          continue;
+        }
+
+        paintMessage(el, msg, floorReceipts, settings, themeAttr, toneAttr, allowDanmaku);
         upsertLedgerFooter(el, deltaInfo, themeAttr, toneAttr, footerSig);
         el.dataset.prismSig = msgSig;
-        continue;
+      } catch (msgErr) {
+        console.warn('[SOVRA] paintMessage error', msgErr);
       }
-
-      paintMessage(el, msg, floorReceipts, settings, themeAttr, toneAttr, allowDanmaku);
-      upsertLedgerFooter(el, deltaInfo, themeAttr, toneAttr, footerSig);
-      el.dataset.prismSig = msgSig;
     }
 
     for (const node of replacements.keys()) {
@@ -1330,21 +1353,35 @@ function runPaintNow() {
   }
 }
 
-function schedulePaint(delayMs = 140) {
+function schedulePaint(delayMs = 140, maxWaitMs = 900) {
   if (disposed || !isExtensionEnabled()) return;
+  if (isHostBusyGenerating()) {
+    clearTimeout(paintTimer);
+    paintTimer = null;
+    paintDeadline = 0;
+    return;
+  }
+  const now = Date.now();
+  const cap = now + Math.max(delayMs, maxWaitMs);
+  paintDeadline = paintDeadline ? Math.min(paintDeadline, cap) : cap;
+  const wait = Math.max(0, Math.min(delayMs, paintDeadline - now));
+  // 达到最大等待上限且已有即将触发的回调时不再重置定时器，彻底避免高频 DOM 变更（如插图按钮加载动效）饿死渲染
+  if (paintTimer && wait === 0) return;
   clearTimeout(paintTimer);
-  paintTimer = null;
-  if (isHostBusyGenerating()) return;
   paintTimer = setTimeout(() => {
     paintTimer = null;
+    paintDeadline = 0;
     runPaintNow();
-  }, delayMs);
+  }, wait);
 }
+
+const IGNORED_MUTATION_SEL =
+  '.prism-u-inline,.prism-u-dm,.prism-u-dm-stage,.prism-u-ledger-footer,.prism-u-hidden-tag,.mes_buttons,.mes_timer,.mes_reasoning,.st-chatu8-image-button,.image-tag-button,button,iframe,svg,style,script,audio,video,canvas';
 
 function isPrismManagedNode(node) {
   return (
     node?.nodeType === 1 &&
-    Boolean(node.matches?.('.prism-u-inline,.prism-u-dm,.prism-u-dm-stage,.prism-u-ledger-footer,.prism-u-hidden-tag'))
+    Boolean(node.matches?.(IGNORED_MUTATION_SEL))
   );
 }
 
@@ -1358,27 +1395,18 @@ function connectObserver() {
     if (isHostBusyGenerating()) return;
     let relevant = false;
     for (const m of mutations) {
-      if (
-        m.target.nodeType === 1 &&
-        m.target.closest('.prism-u-inline,.prism-u-dm,.prism-u-dm-stage,.prism-u-ledger-footer,.prism-u-hidden-tag')
-      ) {
-        continue;
-      }
-      if (
-        m.target.parentElement?.closest('.prism-u-inline,.prism-u-dm,.prism-u-dm-stage,.prism-u-ledger-footer,.prism-u-hidden-tag')
-      ) {
-        continue;
-      }
+      const elTarget = m.target.nodeType === 1 ? m.target : m.target.parentElement;
+      if (elTarget?.closest?.(IGNORED_MUTATION_SEL)) continue;
       if (m.type === 'childList') {
         const changed = [...m.addedNodes, ...m.removedNodes];
         if (changed.length && changed.every(isPrismManagedNode)) continue;
       }
       relevant = true;
-      const mesText = (m.target.nodeType === 1 ? m.target : m.target.parentElement)?.closest?.('.mes_text');
+      const mesText = elTarget?.closest?.('.mes_text');
       if (mesText) dirtyElements.add(mesText);
     }
-    // 外部 DOM 变更采用 420ms 防抖静默期，确保第三方流式插件（如正文重写）完全输出结束后再统一渲染一次，不闪烁
-    if (relevant) schedulePaint(420);
+    // 外部 DOM 变更采用防抖 + 最大等待上限，既避免第三方流式插件频繁闪烁，也绝不被高频按钮/动效饿死
+    if (relevant) schedulePaint(420, 900);
   });
   chatObserver.observe(target, { childList: true, subtree: true, characterData: true });
 }
@@ -1511,7 +1539,7 @@ function mountHostEntryPoints() {
     settingsEl.innerHTML = `
       <div class="inline-drawer">
         <div class="inline-drawer-toggle inline-drawer-header">
-          <b>SOVRA系统 · v2.9.0</b>
+          <b>SOVRA系统 · v2.9.1</b>
           <div class="inline-drawer-icon fa-solid fa-circle-chevron-down down"></div>
         </div>
         <div class="inline-drawer-content">
@@ -1887,6 +1915,8 @@ function destroy() {
   streamLocked = false;
   releaseLease();
   clearTimeout(paintTimer);
+  paintTimer = null;
+  paintDeadline = 0;
   clearTimeout(fabScrollTimer);
   fabScrollTimer = null;
   fabScrollCleanup?.();
